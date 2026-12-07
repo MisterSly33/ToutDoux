@@ -15,7 +15,7 @@ if (typeof window !== "undefined") {
 }
 
 const STORAGE_KEY = "sly-todo-data";
-const APP_VERSION = "2026.08.28-53";
+const APP_VERSION = "2026.08.28-54";
 // Plafond de points dépensables (totalPoints − coffreSpent) : au-delà, les points ne s'accumulent plus.
 const POINTS_CAP = 10000;
 // Icône des prestations : la route (point commun à tous les métiers)
@@ -1755,6 +1755,51 @@ function PointsDetailModal({ data, tasks, themes, onClose }) {
   );
 }
 
+// ── Retards, priorité du jour, énergie du moment ──
+function getOverdueTasks(tasks, today) {
+  return (tasks || [])
+    .filter((t) => t.kind === "task" && !t.done && !t.cancelled && t.dueDate && t.dueDate < today)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || (b.urgency || 2) - (a.urgency || 2));
+}
+function daysLate(task, today) {
+  return Math.max(1, Math.round((Date.parse(today) - Date.parse(task.dueDate)) / 86400000));
+}
+function bumpRattrapage(r, today) {
+  if (r && r.lastDate === today) return r;
+  const yesterday = isoShift(today, -1);
+  return { streak: r && r.lastDate === yesterday ? (r.streak || 0) + 1 : 1, lastDate: today };
+}
+function OverdueTriage({ tasks, today, onResolve, onAllTomorrow, max = 5 }) {
+  const shown = tasks.slice(0, max);
+  const btn = "text-[11px] font-bold px-2 py-1 rounded-lg active:scale-95 transition-transform";
+  return (
+    <div className="space-y-2">
+      {shown.map((t) => (
+        <div key={t.id} className="rounded-2xl px-3 py-2.5" style={{ background: C.bg, border: `1px solid ${C.border}` }}>
+          <div className="flex items-center gap-2">
+            <UrgencyDot urgency={t.urgency || 2} />
+            <span className="flex-1 min-w-0 text-sm font-semibold leading-snug line-clamp-2" style={{ color: C.text }}>{t.title}</span>
+            <span className="text-[10px] font-bold shrink-0" style={{ color: C.danger }}>{daysLate(t, today)} j</span>
+          </div>
+          <div className="flex gap-1.5 mt-2">
+            <button onClick={() => onResolve(t.id, "today")} className={btn} style={{ background: C.accent, color: C.bg }}>Aujourd'hui</button>
+            <button onClick={() => onResolve(t.id, "tomorrow")} className={btn} style={{ background: C.surfaceRaised, color: C.text, border: `1px solid ${C.borderStrong}` }}>Demain</button>
+            <button onClick={() => onResolve(t.id, "drop")} className={`${btn} ml-auto`} style={{ color: C.danger, border: `1px solid ${C.danger}55` }}>Abandonner</button>
+          </div>
+        </div>
+      ))}
+      {tasks.length > shown.length && (
+        <div className="text-[11px] text-center" style={{ color: C.textGhost }}>+ {tasks.length - shown.length} autre{tasks.length - shown.length > 1 ? "s" : ""} (dans l'onglet Tâches)</div>
+      )}
+      {tasks.length > 1 && (
+        <button onClick={onAllTomorrow} className="w-full py-2 rounded-xl text-xs font-bold" style={{ background: C.surfaceRaised, color: C.textDim, border: `1px solid ${C.border}` }}>
+          Tout reporter à demain ({tasks.length})
+        </button>
+      )}
+    </div>
+  );
+}
+
 function TodayDashboard({
   greeting, regularTodayTasks, regularDoneCount, regularPercent,
   wellbeingDoneCount, wellbeingTotalCount,
@@ -1766,6 +1811,7 @@ function TodayDashboard({
   hasSelfCareTask, onAddSelfCare, totalMinutes, eventsToday, eventsList,
   wellnessToday, onLogWellness, onOpenNotifs, profile, weightLogs, onShowPointsDetail, onGoCoffre, coffreBalance,
   yesManActive, yesManValidated, onValidateYesMan, allTasks,
+  energyLevel, onSetEnergy, rattrapage, onResolveOverdue, onAllOverdueTomorrow, onPriorityDone, onPriorityFocus,
 }) {
   const today = todayISODate();
   // Rafraîchit le composant chaque minute, pour que le clignotement "après 18h" se
@@ -1830,6 +1876,24 @@ function TodayDashboard({
     return "Premiers points engrangés ✨";
   })();
   const lvl = levelFor(totalPoints || 0);
+
+  // ── Retards / priorité / énergie ──
+  const overdueTasks = getOverdueTasks(allTasks, today);
+  const overdueOnly = overdueTasks.filter((t) => !regularTodayTasks.some((x) => x.id === t.id));
+  const openToday = regularTodayTasks.filter((t) => !t.done && !t.cancelled && t.kind === "task");
+  const priorityTask = overdueTasks[0] || [...openToday].sort((a, b) => (b.urgency || 2) - (a.urgency || 2))[0] || null;
+  const leftToFinish = tasksLeft + overdueOnly.length;
+  const rattrapageStreak = rattrapage && (rattrapage.lastDate === today || rattrapage.lastDate === isoShift(today, -1)) ? rattrapage.streak || 0 : 0;
+  const energyToday = energyLevel && energyLevel.date === today ? energyLevel.level : null;
+  const suggestions = (() => {
+    if (!energyToday) return [];
+    const pool = [...overdueTasks, ...openToday].filter((t, i, arr) => arr.findIndex((x) => x.id === t.id) === i && (!priorityTask || t.id !== priorityTask.id));
+    const dur = (t) => (typeof t.duration === "number" ? t.duration : 999);
+    if (energyToday === "low") return pool.sort((a, b) => dur(a) - dur(b) || (a.urgency || 2) - (b.urgency || 2)).filter((t) => dur(t) <= 20).slice(0, 3);
+    if (energyToday === "high") return pool.sort((a, b) => (b.urgency || 2) - (a.urgency || 2) || (dur(b) === 999 ? 0 : dur(b)) - (dur(a) === 999 ? 0 : dur(a))).slice(0, 3);
+    return pool.sort((a, b) => (b.urgency || 2) - (a.urgency || 2) || dur(a) - dur(b)).slice(0, 3);
+  })();
+  const energyHint = { low: "Petite énergie : des tâches courtes, une à la fois 🌱", mid: "Rythme normal : le plus urgent d'abord", high: "En forme : attaque le plus important 🚀" }[energyToday] || "";
 
   // Étoiles de la journée (sur 5, basé sur le % global)
   const stars = Math.round((globalPct / 100) * 5);
@@ -1929,11 +1993,23 @@ function TodayDashboard({
               <span style={{ fontSize: 15, lineHeight: 1 }}>🏆</span>
             </button>
           </div>
-          <button onClick={onGoStats} className="flex items-baseline gap-1 active:scale-[0.99] transition-transform">
-            <span className="font-black leading-none" style={{ fontSize: 32, color: globalPct >= 100 ? "#22C55E" : C.text }}>{globalPct}</span>
-            <span className="text-lg font-bold" style={{ color: C.textDim }}>%</span>
+          <button onClick={onGoStats} className="flex items-baseline gap-0.5 active:scale-[0.99] transition-transform">
+            <span className="font-bold leading-none" style={{ fontSize: 18, color: globalPct >= 100 ? "#22C55E" : C.textDim }}>{globalPct}</span>
+            <span className="text-xs font-bold" style={{ color: C.textGhost }}>%</span>
           </button>
         </div>
+        <button onClick={onGoTasks} className="w-full text-left mb-2.5 active:scale-[0.99] transition-transform">
+          {leftToFinish > 0 ? (
+            <>
+              <div className="font-black leading-tight" style={{ fontSize: 22, color: C.text }}>
+                {leftToFinish} tâche{leftToFinish > 1 ? "s" : ""} à finir {new Date().getHours() < 18 ? "avant 18 h" : "ce soir"}
+              </div>
+              {overdueTasks.length > 0 && <div className="text-xs font-semibold mt-0.5" style={{ color: C.danger }}>dont {overdueTasks.length} en retard</div>}
+            </>
+          ) : (
+            <div className="font-black leading-tight" style={{ fontSize: 22, color: "#22C55E" }}>Rien en attente 🎉</div>
+          )}
+        </button>
         <button onClick={onGoStats} className="w-full text-left active:scale-[0.99] transition-transform">
           <div className="rounded-full overflow-hidden" style={{ height: 10, background: C.bg }}>
             <div className="h-full rounded-full" style={{
@@ -1962,6 +2038,65 @@ function TodayDashboard({
             <span className="text-[10px] font-bold mt-0.5" style={{ color: (coffreBalance || 0) >= POINTS_CAP ? C.danger : "#F59E0B" }}>{(coffreBalance || 0) >= POINTS_CAP ? "MAX" : (coffreBalance || 0)}</span>
           </div>
         </button>
+      </div>
+
+      {/* ── Ta priorité ── */}
+      {priorityTask && (
+        <div className="rounded-3xl p-4" style={{ background: "linear-gradient(150deg, #F59E0B22, " + C.surface + ")", border: "1px solid #F59E0B66" }}>
+          <div className="text-[11px] font-bold uppercase tracking-widest" style={{ color: "#F59E0B" }}>🎯 Ta priorité · points ×2</div>
+          <div className="text-base font-bold mt-1.5 leading-snug" style={{ color: C.text }}>{priorityTask.title}</div>
+          <div className="text-xs mt-0.5" style={{ color: priorityTask.dueDate && priorityTask.dueDate < today ? C.danger : C.textDim }}>
+            {priorityTask.dueDate && priorityTask.dueDate < today ? `En retard de ${daysLate(priorityTask, today)} jour${daysLate(priorityTask, today) > 1 ? "s" : ""}` : "À faire aujourd'hui"}
+          </div>
+          <div className="flex gap-2 mt-3">
+            <button onClick={() => onPriorityFocus(priorityTask)} className="flex-1 py-2.5 rounded-xl text-sm font-bold active:scale-95 transition-transform" style={{ background: "#F59E0B", color: "#1a1000" }}>▶ Focus 10 min</button>
+            <button onClick={() => onPriorityDone(priorityTask.id)} className="flex-1 py-2.5 rounded-xl text-sm font-bold active:scale-95 transition-transform" style={{ background: C.surfaceRaised, color: C.text, border: `1px solid ${C.borderStrong}` }}>✓ Déjà fait</button>
+          </div>
+        </div>
+      )}
+
+      {/* ── En retard ── */}
+      {overdueTasks.length > 0 && (
+        <div className="rounded-3xl p-4" style={{ background: C.surface, border: `1px solid ${C.danger}55` }}>
+          <div className="flex items-center justify-between mb-2.5">
+            <div className="text-[11px] font-bold uppercase tracking-widest" style={{ color: C.danger }}>⏰ En retard ({overdueTasks.length})</div>
+            {rattrapageStreak > 0 && <div className="text-[11px] font-bold" style={{ color: "#F59E0B" }}>🔥 {rattrapageStreak} j de rattrapage</div>}
+          </div>
+          <OverdueTriage tasks={overdueTasks} today={today} onResolve={onResolveOverdue} onAllTomorrow={onAllOverdueTomorrow} />
+        </div>
+      )}
+
+      {/* ── Mon énergie du moment ── */}
+      <div className="rounded-3xl p-4" style={{ background: C.surface, border: `1px solid ${C.border}` }}>
+        <div className="text-[11px] font-bold uppercase tracking-widest mb-2" style={{ color: C.textGhost }}>Comment tu te sens ?</div>
+        <div className="grid grid-cols-3 gap-2">
+          {[{ k: "low", e: "🪫", l: "Bof" }, { k: "mid", e: "🔋", l: "Normal" }, { k: "high", e: "⚡", l: "En forme" }].map((o) => (
+            <button key={o.k} onClick={() => onSetEnergy(o.k)} className="flex flex-col items-center py-2 rounded-xl active:scale-95 transition-transform"
+              style={{ background: C.bg, border: `${energyToday === o.k ? 3 : 1}px solid ${energyToday === o.k ? C.accent : C.border}`, color: C.text }}>
+              <span style={{ fontSize: 20 }}>{o.e}</span>
+              <span className="text-[11px] font-semibold mt-0.5">{o.l}</span>
+            </button>
+          ))}
+        </div>
+        {energyToday && (
+          <div className="mt-3">
+            <div className="text-xs font-semibold mb-1.5" style={{ color: C.textDim }}>{energyHint}</div>
+            {suggestions.length === 0 ? (
+              <div className="text-xs" style={{ color: C.textGhost }}>Rien à te proposer pour l'instant.</div>
+            ) : (
+              <div className="space-y-1.5">
+                {suggestions.map((t) => (
+                  <div key={t.id} className="flex items-center gap-2 rounded-xl px-3 py-2" style={{ background: C.bg, border: `1px solid ${C.border}` }}>
+                    <UrgencyDot urgency={t.urgency || 2} />
+                    <span className="flex-1 min-w-0 text-sm leading-snug line-clamp-2" style={{ color: C.text }}>{t.title}</span>
+                    {typeof t.duration === "number" && <span className="text-[10px] shrink-0" style={{ color: C.textGhost }}>{t.duration} min</span>}
+                    <button onClick={() => onToggleDone(t.id)} className="shrink-0 text-xs font-bold px-2.5 py-1 rounded-lg" style={{ background: C.accent, color: C.bg }}>✓</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ── Grille 2×2 des grandes cartes ── */}
@@ -2265,6 +2400,21 @@ function SlyTodo() {
   const [showUpdateBanner, setShowUpdateBanner] = useState(false);
   const [showBilanSoir, setShowBilanSoir] = useState(false);
   const [showMore, setShowMore] = useState(false);
+  const [showOverdueReview, setShowOverdueReview] = useState(false);
+  const closeOverdueReview = () => {
+    setShowOverdueReview(false);
+    persist((prev) => ({ ...prev, overdueReviewDate: todayISODate() }));
+  };
+  // Bilan des retards : une fois par jour, à l'ouverture, s'il y a des tâches en retard.
+  useEffect(() => {
+    if (loading || !data || tab !== "today" || showDefiMorning || showBilanSoir) return undefined;
+    const today = todayISODate();
+    if (data.overdueReviewDate === today) return undefined;
+    if (getOverdueTasks(data.tasks, today).length === 0) return undefined;
+    const id = setTimeout(() => setShowOverdueReview(true), 1500);
+    return () => clearTimeout(id);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, tab, showDefiMorning, showBilanSoir]);
 
   const attemptSave = useCallback((attempt = 0) => {
     if (savingRef.current) return; // a write is already in flight; it will pick up the latest pendingRef when done
@@ -2973,7 +3123,7 @@ function SlyTodo() {
     }
   };
 
-  const toggleDone = (id, focusDelta = null) => {
+  const toggleDone = (id, focusDelta = null, prioBonus = false) => {
     const today = todayISODate();
     let ptsGained = 0;
     let justCompleted = false;
@@ -3003,7 +3153,8 @@ function SlyTodo() {
       if (willBeDone && focusDelta !== null) patch.focusDelta = Math.round(focusDelta);
       else if (!willBeDone) patch.focusDelta = null;
       if (t.recurrence) patch.lastDoneDate = willBeDone ? today : null;
-      const pts = willBeDone && !isWb ? pointsForTask({ ...t, done: true }) : willBeDone && isWb ? pointsForRitual() : 0;
+      const basePts = willBeDone && !isWb ? pointsForTask({ ...t, done: true }) : willBeDone && isWb ? pointsForRitual() : 0;
+      const pts = prioBonus && willBeDone ? basePts * 2 : basePts;
       const prevDailyPoints = prev.dailyPoints || {};
       const prevDay = prevDailyPoints[today] || 0;
       const newDailyPoints = { ...prevDailyPoints, [today]: Math.max(0, prevDay + (willBeDone ? pts : -pts)) };
@@ -3015,7 +3166,8 @@ function SlyTodo() {
       justCompleted = willBeDone;
       const newTasks = prevTasks.map((x) => x.id === id ? { ...x, ...patch } : x);
       noneLeftAfter = willBeDone && t.inToday && newTasks.filter((x) => x.inToday && !x.done).length === 0;
-      return { ...prev, tasks: newTasks, dailyPoints: newDailyPoints, totalPoints: newTotal, streakDays: newStreak, streakRecord: newRecord, streakLastDate: today };
+      const wasOverdue = willBeDone && t.kind === "task" && t.dueDate && t.dueDate < today;
+      return { ...prev, tasks: newTasks, dailyPoints: newDailyPoints, totalPoints: newTotal, streakDays: newStreak, streakRecord: newRecord, streakLastDate: today, ...(wasOverdue ? { rattrapage: bumpRattrapage(prev.rattrapage, today) } : {}) };
     });
     if (justCompleted && ptsGained > 0) setGemReward({ points: ptsGained, key: Date.now() });
     if (justCompleted && soundEnabled) {
@@ -3085,6 +3237,19 @@ function SlyTodo() {
     editTask(id, { cancelled: !t.cancelled });
   };
 
+  const resolveOverdue = (id, action) => {
+    const today = todayISODate();
+    if (action === "today") postponeTask(id, today);
+    else if (action === "tomorrow") postponeTask(id, isoShift(today, 1));
+    else if (action === "drop") editTask(id, { cancelled: true });
+    persist((prev) => ({ ...prev, rattrapage: bumpRattrapage(prev.rattrapage, today) }));
+  };
+  const allOverdueTomorrow = () => {
+    const today = todayISODate();
+    getOverdueTasks(tasks, today).forEach((t) => postponeTask(t.id, isoShift(today, 1)));
+    persist((prev) => ({ ...prev, rattrapage: bumpRattrapage(prev.rattrapage, today) }));
+  };
+  const setEnergy = (level) => persist((prev) => ({ ...prev, energyLevel: { date: todayISODate(), level } }));
   const postponeTask = (id, dateISO) => {
     const t = tasks.find((x) => x.id === id);
     if (!t) return;
@@ -3826,7 +3991,7 @@ function SlyTodo() {
           onDone={(elapsed, allocated) => {
             const deltaSeconds = elapsed - allocated;
             editTask(focusTask.id, { focusElapsed: null });
-            toggleDone(focusTask.id, deltaSeconds);
+            toggleDone(focusTask.id, deltaSeconds, !!focusTask.__prio);
             setFocusTask(null);
           }}
           onAbandon={(elapsed) => {
@@ -3835,6 +4000,17 @@ function SlyTodo() {
             setFocusTask(null);
           }}
         />
+      )}
+
+      {showOverdueReview && (
+        <Modal onClose={closeOverdueReview}>
+          <div className="space-y-3">
+            <h3 className="text-base font-bold" style={{ color: C.text }}>⏰ {getOverdueTasks(tasks, todayISODate()).length} tâche{getOverdueTasks(tasks, todayISODate()).length > 1 ? "s" : ""} en retard</h3>
+            <p className="text-xs" style={{ color: C.textDim }}>On les range en 30 secondes ? Une décision par tâche, et c'est réglé.</p>
+            <OverdueTriage tasks={getOverdueTasks(tasks, todayISODate())} today={todayISODate()} onResolve={resolveOverdue} onAllTomorrow={() => { allOverdueTomorrow(); closeOverdueReview(); }} max={8} />
+            <button onClick={closeOverdueReview} className="w-full py-2.5 rounded-xl text-sm" style={{ border: `1px solid ${C.borderStrong}`, color: C.textDim }}>Plus tard</button>
+          </div>
+        </Modal>
       )}
 
       {showDefiMorning && (
@@ -4152,6 +4328,13 @@ function SlyTodo() {
                 greeting={greeting(profile?.name, profile?.gender)}
                 profile={profile}
                 allTasks={tasks}
+                energyLevel={data?.energyLevel}
+                onSetEnergy={setEnergy}
+                rattrapage={data?.rattrapage}
+                onResolveOverdue={resolveOverdue}
+                onAllOverdueTomorrow={allOverdueTomorrow}
+                onPriorityDone={(id) => toggleDone(id, null, true)}
+                onPriorityFocus={(t) => setFocusTask({ ...t, duration: 10, __prio: true })}
                 yesManActive={settings?.yesManEnabled && settings?.yesManDay === todayISODate()}
                 yesManValidated={settings?.yesManValidatedDate === todayISODate()}
                 onValidateYesMan={validateYesMan}
