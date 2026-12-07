@@ -5,7 +5,7 @@ import {
   CalendarClock, Repeat, Flag, CalendarDays, Leaf, CloudOff, StickyNote,
   ChevronLeft, ChevronRight, CalendarRange, Heart, Ban, Bell, BellOff, Search,
   Download, Upload, Home, MoreHorizontal, Target, Zap, ListChecks,
-  BarChart2, Settings2, BookOpen, Settings, Flame, Eye, EyeOff, Timer, MoreVertical, Info, Copy, ChevronsRight, CheckCheck
+  BarChart2, Settings2, BookOpen, Settings, Flame, Eye, EyeOff, Timer, MoreVertical, Info, Copy, ChevronsRight, CheckCheck, Power
 } from "lucide-react";
 
 if (typeof window !== "undefined") {
@@ -15,7 +15,7 @@ if (typeof window !== "undefined") {
 }
 
 const STORAGE_KEY = "sly-todo-data";
-const APP_VERSION = "2026.08.28-48";
+const APP_VERSION = "2026.08.28-53";
 // Plafond de points dépensables (totalPoints − coffreSpent) : au-delà, les points ne s'accumulent plus.
 const POINTS_CAP = 10000;
 // Icône des prestations : la route (point commun à tous les métiers)
@@ -1472,11 +1472,37 @@ const MORE_TABS = [
 
 const HOME_TABS = ["today", "priorities", "equipment", "resources"];
 
+function useRememberBg() {
+  useEffect(() => {
+    try { localStorage.setItem("sly-bg", C.bg); } catch (e) {}
+  });
+}
+
 function BottomNav({ tab, onTabChange, onFAB }) {
   const isHome = HOME_TABS.includes(tab);
+  const [hint, setHint] = useState("");
+  const pressTimer = useRef(null);
+  const longFired = useRef(false);
+  // Une page web ne peut pas se réduire elle-même ; on tente de fermer la fenêtre
+  // (possible pour certaines applis installées) et, sinon, on l'explique.
+  const tryClose = (long) => {
+    try { if (navigator.vibrate) navigator.vibrate(long ? 60 : 20); } catch (e) {}
+    try { window.close(); } catch (e) {}
+    setTimeout(() => {
+      if (document.visibilityState === "visible") {
+        setHint(long ? "Fermeture impossible depuis l'appli : balaye-la depuis la liste des applis récentes." : "Réduction impossible depuis l'appli : utilise le bouton Accueil du téléphone.");
+        setTimeout(() => setHint(""), 4000);
+      }
+    }, 500);
+  };
+  const pressStart = () => { longFired.current = false; clearTimeout(pressTimer.current); pressTimer.current = setTimeout(() => { longFired.current = true; tryClose(true); }, 650); };
+  const pressEnd = () => { clearTimeout(pressTimer.current); };
   return (
     <div className="fixed bottom-0 left-0 right-0 z-40"
       style={{ background: C.surface, borderTop: `1px solid ${C.border}` }}>
+      {hint && (
+        <div className="absolute left-3 right-3 -top-14 text-xs font-medium text-center px-3 py-2 rounded-xl shadow-lg" style={{ background: C.surfaceRaised, color: C.text, border: `1px solid ${C.borderStrong}` }}>{hint}</div>
+      )}
       <div className="max-w-md mx-auto flex items-center px-2">
         {[
           { id: "today",    label: "Accueil",      Icon: Home },
@@ -1508,6 +1534,15 @@ function BottomNav({ tab, onTabChange, onFAB }) {
             <span className="text-[10px] font-semibold">{label}</span>
           </button>
         ))}
+        <button
+          onClick={() => { if (!longFired.current) tryClose(false); }}
+          onPointerDown={pressStart} onPointerUp={pressEnd} onPointerLeave={pressEnd} onPointerCancel={pressEnd}
+          onContextMenu={(e) => e.preventDefault()}
+          className="shrink-0 w-11 flex flex-col items-center py-2.5 gap-0.5 select-none"
+          style={{ color: C.textGhost, touchAction: "manipulation" }} aria-label="Réduire l'appli (appui long : fermer)">
+          <Power size={20} strokeWidth={1.8} />
+          <span className="text-[10px] font-semibold">Quitter</span>
+        </button>
       </div>
       <div style={{ height: "env(safe-area-inset-bottom, 0px)" }} />
     </div>
@@ -2176,6 +2211,7 @@ function LockScreen({ mode, expected, onUnlock, onSet, onCancel }) {
 }
 
 function SlyTodo() {
+  useRememberBg();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("today");
@@ -2829,13 +2865,27 @@ function SlyTodo() {
     });
   };
   // Duplique une tâche/événement/prestation à l'identique (nouvel id, non fait, non coché aujourd'hui).
-  const duplicateTask = (id) => {
+  const duplicateTask = (id, newDate) => {
     persist((prev) => {
       const prevTasks = prev.tasks || [];
       const t = prevTasks.find((x) => x.id === id);
       if (!t) return prev;
       const maxOrder = prevTasks.reduce((m, x) => Math.max(m, x.order || 0), 0);
-      return { ...prev, tasks: [...prevTasks, { ...t, id: "tk-" + uid(), order: maxOrder + 1, done: false, completedAt: null, inToday: false, cancelled: false }] };
+      const copy = { ...t, id: "tk-" + uid(), order: maxOrder + 1, done: false, completedAt: null, inToday: false, cancelled: false, postponedTo: null };
+      if (newDate) {
+        const base = t.startDate || t.dueDate;
+        const dayMs = 86400000;
+        const delta = base ? Math.round((Date.parse(newDate) - Date.parse(base)) / dayMs) : 0;
+        const shift = (iso) => (iso ? new Date(Date.parse(iso) + delta * dayMs).toISOString().slice(0, 10) : iso);
+        if (base) {
+          copy.startDate = shift(t.startDate);
+          copy.dueDate = shift(t.dueDate);
+          copy.endDate = shift(t.endDate);
+        } else {
+          copy.startDate = newDate;
+        }
+      }
+      return { ...prev, tasks: [...prevTasks, copy] };
     });
   };
 
@@ -3136,6 +3186,44 @@ function SlyTodo() {
       ? { ...c, rubriques: [...c.rubriques, ...addedRubs], items: [...c.items, ...addedItems] }
       : c));
   };
+  // Copie un élément vers une autre checklist (rubrique de même nom, créée au besoin).
+  const copyItemToChecklist = (srcId, itemId, targetId) => {
+    const src = (checklists || []).find((c) => c.id === srcId);
+    const it = src && src.items.find((x) => x.id === itemId);
+    if (!it) return;
+    const rubLabel = (src.rubriques.find((r) => r.id === it.rubriqueId) || {}).label || "Général";
+    updateChecklists((cls) => cls.map((c) => {
+      if (c.id !== targetId) return c;
+      const rubriques = [...c.rubriques];
+      let r = rubriques.find((x) => normTitle(x.label) === normTitle(rubLabel));
+      if (!r) { r = { id: "rub-" + uid(), label: rubLabel }; rubriques.push(r); }
+      const nature = it.nature || "objet";
+      const copy = { id: "it-" + uid(), title: it.title, rubriqueId: r.id, nature, status: nature === "tache" ? "a_faire" : "a_trouver" };
+      if (nature === "tache") copy.urgency = it.urgency || 2;
+      return { ...c, rubriques, items: [...c.items, copy] };
+    }));
+  };
+  const importChecklist = (p) => {
+    const rubriques = p.rubriques.map((r) => ({ id: "rub-" + uid(), label: r.label }));
+    const items = [];
+    p.rubriques.forEach((r, ri) => r.items.forEach((it) => items.push({ id: "it-" + uid(), title: it.title, rubriqueId: rubriques[ri].id, nature: "objet", status: it.done ? "ok" : "a_trouver" })));
+    const cl = { id: "cl-" + uid(), name: p.name || "Liste importée", emoji: p.emoji || "📋", isTemplate: false, rubriques: rubriques.length ? rubriques : [{ id: "rub-" + uid(), label: "Général" }], items };
+    updateChecklists((cls) => [...cls, cl]);
+  };
+  // Ajoute des éléments (avec leur rubrique, créée si besoin) à une checklist existante
+  const appendChecklistItems = (clId, entries) =>
+    updateChecklists((cls) => cls.map((c) => {
+      if (c.id !== clId) return c;
+      const rubriques = [...c.rubriques];
+      const items = [...c.items];
+      entries.forEach((e) => {
+        let r = rubriques.find((x) => normTitle(x.label) === normTitle(e.rubLabel));
+        if (!r) { r = { id: "rub-" + uid(), label: e.rubLabel || "Général" }; rubriques.push(r); }
+        if (items.some((it) => it.rubriqueId === r.id && normTitle(it.title) === normTitle(e.title))) return;
+        items.push({ id: "it-" + uid(), title: e.title, rubriqueId: r.id, nature: "objet", status: "a_trouver" });
+      });
+      return { ...c, rubriques, items };
+    }));
   // Items d'une checklist
   const addChecklistItem = (clId, title, rubriqueId, nature, urgency) =>
     updateChecklists((cls) => cls.map((c) => c.id === clId ? { ...c, items: [...c.items, {
@@ -3212,20 +3300,28 @@ function SlyTodo() {
     persist(nextData);
   };
 
-  const moveToday = (id, dir) => {
-    const list = [...todayTasks];
+  // Réordonne une tâche dans la liste affichée (listArg). Elle prend la place de sa
+  // voisine (et son niveau d'urgence si différent, car la liste est triée par urgence
+  // puis par ordre). Les ordres de la liste sont renumérotés pour éviter les égalités.
+  const moveToday = (id, dir, listArg) => {
+    const list = [...(listArg && listArg.length ? listArg : todayTasks)];
     const idx = list.findIndex((t) => t.id === id);
     const swapIdx = idx + dir;
-    if (swapIdx < 0 || swapIdx >= list.length) return;
-    const a = list[idx], b = list[swapIdx];
-    persist({
-      ...data,
-      tasks: tasks.map((t) => {
-        if (t.id === a.id) return { ...t, order: b.order };
-        if (t.id === b.id) return { ...t, order: a.order };
-        return t;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= list.length) return;
+    const moved = list[idx], other = list[swapIdx];
+    list[idx] = other; list[swapIdx] = moved;
+    const base = list.reduce((m, t) => Math.min(m, t.order || 0), Infinity);
+    const newOrder = {};
+    list.forEach((t, i) => { newOrder[t.id] = base + i; });
+    persist((prev) => ({
+      ...prev,
+      tasks: (prev.tasks || []).map((t) => {
+        if (newOrder[t.id] === undefined) return t;
+        const upd = { ...t, order: newOrder[t.id] };
+        if (t.id === moved.id && (other.urgency || 2) !== (moved.urgency || 2)) upd.urgency = other.urgency || 2;
+        return upd;
       }),
-    });
+    }));
   };
 
   const toggleSound = () => persist({ ...data, settings: { ...settings, soundEnabled: !soundEnabled } });
@@ -4182,6 +4278,8 @@ function SlyTodo() {
                     onAddItem={(title, rubId, nature, urgency) => addChecklistItem(openCl.id, title, rubId, nature, urgency)}
                     onEditItem={(itemId, patch) => editChecklistItem(openCl.id, itemId, patch)}
                     onDeleteItem={(itemId) => deleteChecklistItem(openCl.id, itemId)}
+                    allChecklists={checklists || []}
+                    onCopyItem={(itemId, targetId) => copyItemToChecklist(openCl.id, itemId, targetId)}
                     onToggleCancelled={(itemId) => toggleChecklistItemCancelled(openCl.id, itemId)}
                     onAddRubrique={(label) => addChecklistRubrique(openCl.id, label)}
                     onRenameRubrique={(rubId, label) => renameChecklistRubrique(openCl.id, rubId, label)}
@@ -4212,6 +4310,8 @@ function SlyTodo() {
                   onToggleArchived={toggleChecklistArchived}
                   onDeleteChecklist={deleteChecklist}
                   tasks={tasks}
+                  onImportChecklist={importChecklist}
+                  onAppendItems={appendChecklistItems}
                 />
               );
             })()}
@@ -4394,7 +4494,11 @@ function SlyTodo() {
               onFollowUp={() => { markDoneWithFollowUp(modal.payload.id); setModal(null); }}
               onPostpone={() => setModal({ type: "postpone", payload: modal.payload })}
               onEdit={() => setModal({ type: "editTask", payload: modal.payload })}
-              onDuplicate={() => { duplicateTask(modal.payload.id); setModal(null); }}
+              onDuplicate={() => {
+                const t = tasks.find((x) => x.id === modal.payload.id) || modal.payload;
+                if (t.kind === "chantier") { duplicateTask(modal.payload.id); setModal(null); }
+                else setModal({ type: "duplicate", payload: modal.payload });
+              }}
               onToggleCancel={() => { toggleCancelled(modal.payload.id); setModal(null); }}
               onDelete={() => {
                 const t = tasks.find((x) => x.id === modal.payload.id) || modal.payload;
@@ -4486,6 +4590,13 @@ function SlyTodo() {
               onCancel={() => setModal(null)}
               onDelete={() => { deleteTask(modal.payload.id); setModal(null); }}
               onSave={(fields) => { editTask(modal.payload.id, fields); setModal(null); }}
+            />
+          )}
+          {modal.type === "duplicate" && (
+            <DuplicateForm
+              task={tasks.find((x) => x.id === modal.payload.id) || modal.payload}
+              onCancel={() => setModal(null)}
+              onSave={(dateISO) => { duplicateTask(modal.payload.id, dateISO); setModal(null); }}
             />
           )}
           {modal.type === "postpone" && (
@@ -4602,74 +4713,138 @@ function FocusModeOverlay({ task, onDone, onAbandon }) {
   const [allocated, setAllocated] = useState(allocatedFromTask);
   const [elapsed, setElapsed] = useState(savedElapsed);
   const [running, setRunning] = useState(true);
-  const intervalRef = useRef(null);
+  // Le temps est calculé à partir de l'heure réelle (et non en comptant des "ticks"), pour
+  // rester juste même quand le navigateur ralentit ou suspend l'appli en arrière-plan.
+  const baseRef = useRef(savedElapsed);      // secondes accumulées avant le segment en cours
+  const startRef = useRef(Date.now());       // début du segment en cours
+  const elapsedRef = useRef(savedElapsed);
+  const allocatedRef = useRef(allocatedFromTask);
+  const notifiedRef = useRef(false);
   const notifTimerRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const keepAliveRef = useRef(null);
+  const wakeLockRef = useRef(null);
+  allocatedRef.current = allocated;
 
-  // ⑤ Notification native planifiée à la fin du timer.
-  // Fonctionne même si l'app est en arrière-plan (écran allumé).
-  // Si le navigateur suspend strictement l'app (verrou iOS), la notif
-  // sera déclenchée au réveil — acceptable comme rappel.
-  const scheduleEndNotif = useCallback((secsRemaining) => {
-    if (!("Notification" in window) || Notification.permission !== "granted" || secsRemaining <= 0) return;
-    clearTimeout(notifTimerRef.current);
-    notifTimerRef.current = setTimeout(() => {
-      new Notification("⏱ Temps écoulé !", {
-        body: `Focus "${task.title}" terminé. Fais le bilan !`,
-        icon: "/icons/icon-192.png",
-        tag: "focus-end",
-        renotify: true,
+  const computeElapsed = () => baseRef.current + Math.floor((Date.now() - startRef.current) / 1000);
+
+  const playGong = () => {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ctx = audioCtxRef.current || new AC();
+      audioCtxRef.current = ctx;
+      if (ctx.state === "suspended") ctx.resume();
+      const t = ctx.currentTime;
+      // Gong : fréquence grave + harmoniques, longue résonance
+      [110, 165, 220, 277].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        const peak = 0.28 / (i + 1);
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(peak, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 3.5);
+        osc.connect(g); g.connect(ctx.destination);
+        osc.start(t); osc.stop(t + 3.6);
       });
-    }, secsRemaining * 1000);
-  }, [task.title]);
+    } catch (e) {}
+    try { if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 400]); } catch (e) {}
+  };
+
+  // Notification de fin : via le service worker (seule voie qui marche sur Android),
+  // sinon notification classique.
+  const fireEndNotif = async () => {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const opts = { body: `Focus "${task.title}" terminé. Fais le bilan !`, icon: "./icon-192.png", tag: "focus-end", renotify: true, vibrate: [300, 150, 300] };
+    try {
+      const reg = navigator.serviceWorker && (await navigator.serviceWorker.getRegistration());
+      if (reg && reg.showNotification) { await reg.showNotification("⏱ Temps écoulé !", opts); return; }
+    } catch (e) {}
+    try { new Notification("⏱ Temps écoulé !", opts); } catch (e) {}
+  };
+
+  const onTimeUp = () => {
+    if (notifiedRef.current) return;
+    notifiedRef.current = true;
+    playGong();
+    fireEndNotif();
+  };
+
+  const scheduleEndTimer = () => {
+    clearTimeout(notifTimerRef.current);
+    const remainingMs = (allocatedRef.current - computeElapsed()) * 1000;
+    if (remainingMs <= 0) return;
+    notifTimerRef.current = setTimeout(() => { setElapsed(computeElapsed()); onTimeUp(); }, remainingMs);
+  };
+
+  // Garde l'appli "vivante" en arrière-plan : lecture d'un son quasi inaudible en boucle.
+  const startKeepAlive = () => {
+    try {
+      if (keepAliveRef.current) { keepAliveRef.current.play(); return; }
+      const sr = 8000, n = sr, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+      const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+      w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true);
+      v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true);
+      v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, i % 2 ? 2 : -2, true);
+      const a = new Audio(URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
+      a.loop = true; a.volume = 0.05;
+      keepAliveRef.current = a;
+      a.play().catch(() => {});
+    } catch (e) {}
+  };
+  const stopKeepAlive = () => { try { keepAliveRef.current && keepAliveRef.current.pause(); } catch (e) {} };
+
+  const requestWakeLock = async () => {
+    try {
+      if (!("wakeLock" in navigator) || wakeLockRef.current) return;
+      wakeLockRef.current = await navigator.wakeLock.request("screen");
+      wakeLockRef.current.addEventListener("release", () => { wakeLockRef.current = null; });
+    } catch (e) {}
+  };
+  const releaseWakeLock = () => { try { wakeLockRef.current && wakeLockRef.current.release(); } catch (e) {} wakeLockRef.current = null; };
 
   useEffect(() => {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && !audioCtxRef.current) audioCtxRef.current = new AC();
+    } catch (e) {}
     if ("Notification" in window && Notification.permission === "default") {
-      Notification.requestPermission().then((p) => {
-        if (p === "granted") scheduleEndNotif(allocated - savedElapsed);
-      });
-    } else {
-      scheduleEndNotif(allocated - savedElapsed);
+      try { Notification.requestPermission(); } catch (e) {}
     }
-    return () => clearTimeout(notifTimerRef.current);
+    return () => { clearTimeout(notifTimerRef.current); stopKeepAlive(); releaseWakeLock(); try { audioCtxRef.current && audioCtxRef.current.close(); } catch (e) {} };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (running) {
-      intervalRef.current = setInterval(() => setElapsed((e) => e + 1), 1000);
-    } else {
-      clearInterval(intervalRef.current);
+    if (!running) return undefined;
+    startRef.current = Date.now();
+    baseRef.current = elapsedRef.current;
+    startKeepAlive();
+    requestWakeLock();
+    scheduleEndTimer();
+    const tick = () => { const e = computeElapsed(); elapsedRef.current = e; setElapsed(e); if (e >= allocatedRef.current) onTimeUp(); };
+    const id = setInterval(tick, 500);
+    const onVis = () => { tick(); if (document.visibilityState === "visible") requestWakeLock(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
       clearTimeout(notifTimerRef.current);
-    }
-    return () => clearInterval(intervalRef.current);
+      elapsedRef.current = computeElapsed();
+      stopKeepAlive();
+      releaseWakeLock();
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running]);
 
-  // Gong sonore au moment précis où le temps atteint 0
-  const gongPlayedRef = useRef(false);
+  // Si la durée prévue change (+/- 5 min) : on replanifie la fin et on réarme l'alarme.
   useEffect(() => {
-    if (elapsed >= allocated && !gongPlayedRef.current) {
-      gongPlayedRef.current = true;
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        const ctx = new AC();
-        const t = ctx.currentTime;
-        // Gong : fréquence grave + harmoniques, longue résonance
-        [110, 165, 220, 277].forEach((freq, i) => {
-          const osc = ctx.createOscillator();
-          const g = ctx.createGain();
-          osc.type = "sine";
-          osc.frequency.value = freq;
-          const peak = 0.28 / (i + 1);
-          g.gain.setValueAtTime(0, t);
-          g.gain.linearRampToValueAtTime(peak, t + 0.02);
-          g.gain.exponentialRampToValueAtTime(0.001, t + 3.5);
-          osc.connect(g); g.connect(ctx.destination);
-          osc.start(t); osc.stop(t + 3.6);
-        });
-      } catch (e) {}
-    }
-    if (elapsed < allocated) gongPlayedRef.current = false;
-  }, [elapsed, allocated]);
+    if (elapsedRef.current < allocated) notifiedRef.current = false;
+    if (running) scheduleEndTimer();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allocated]);
 
   const remaining = allocated - elapsed;
   const rawOverrun = elapsed - allocated; // secondes au-delà du temps prévu
@@ -7106,10 +7281,10 @@ function TodayView({ tasks, themes, pulseId, onToggleDone, onRemove, onMove, onE
 
         {!t._cl && !isEvent && (
           <div className="flex flex-col items-center shrink-0">
-            <button onClick={() => onMove(t.id, -1)} disabled={i === 0} className="disabled:opacity-20 p-0.5" style={{ color: C.textDim }}>
+            <button onClick={() => onMove(t.id, -1, list)} disabled={i === 0} className="disabled:opacity-20 p-0.5" style={{ color: C.textDim }}>
               <ChevronUp size={16} />
             </button>
-            <button onClick={() => onMove(t.id, 1)} disabled={i === list.length - 1} className="disabled:opacity-20 p-0.5" style={{ color: C.textDim }}>
+            <button onClick={() => onMove(t.id, 1, list)} disabled={i === list.length - 1} className="disabled:opacity-20 p-0.5" style={{ color: C.textDim }}>
               <ChevronDown size={16} />
             </button>
           </div>
@@ -7144,16 +7319,16 @@ function TodayView({ tasks, themes, pulseId, onToggleDone, onRemove, onMove, onE
 
       {dateMode && tasks.length > 0 ? (() => {
         const dayTasks = regularTasks.filter((t) => taskCoversDate(t, todayISO) || (t.inToday && anchorOf(t) && !t.cancelled))
-          .sort((a, b) => (b.urgency || 2) - (a.urgency || 2));
+          .sort((a, b) => (b.urgency || 2) - (a.urgency || 2) || (a.order || 0) - (b.order || 0));
         const dayEvents = events.filter((t) => taskCoversDate(t, todayISO));
         const futureItems = tasks.filter((t) => { const a = anchorOf(t); return a && a > todayISO && !taskCoversDate(t, todayISO) && !t.inToday; })
-          .sort((a, b) => (anchorOf(a) || "").localeCompare(anchorOf(b) || ""));
+          .sort((a, b) => (anchorOf(a) || "").localeCompare(anchorOf(b) || "") || (a.order || 0) - (b.order || 0));
         const groups = {};
         futureItems.forEach((t) => { const a = anchorOf(t); (groups[a] = groups[a] || []).push(t); });
         const groupDates = Object.keys(groups).sort();
         // Tâches sans aucune date, quel que soit leur statut "inToday" — triées par urgence décroissante.
         const undated = tasks.filter((t) => t.kind !== "chantier" && !anchorOf(t) && !taskCoversDate(t, todayISO))
-          .sort((a, b) => (b.urgency || 2) - (a.urgency || 2));
+          .sort((a, b) => (b.urgency || 2) - (a.urgency || 2) || (a.order || 0) - (b.order || 0));
         const chantiers = tasks.filter((t) => t.kind === "chantier" && !t.cancelled && (!t.done || (t.completedAt || "").slice(0, 10) === todayISO))
           .sort((a, b) => (b.urgency || 2) - (a.urgency || 2) || (a.dueDate || "9999").localeCompare(b.dueDate || "9999"));
         const fmtDate = (iso) => { const d = new Date(iso + "T00:00:00"); return d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }); };
@@ -7310,7 +7485,7 @@ function TodayView({ tasks, themes, pulseId, onToggleDone, onRemove, onMove, onE
           )}
 
           {regularTasks.length > 0 && (() => {
-            const sorted = [...regularTasks].sort((a, b) => (b.urgency || 2) - (a.urgency || 2));
+            const sorted = [...regularTasks].sort((a, b) => (b.urgency || 2) - (a.urgency || 2) || (a.order || 0) - (b.order || 0));
             return (
               <div className="space-y-2">
                 {sorted.map((t, i) => renderRow(t, i, sorted))}
@@ -8211,7 +8386,197 @@ function StateBar({ items, height = 5 }) {
   );
 }
 
-function ChecklistsView({ checklists, onOpen, onAddChecklist, onRenameChecklist, onTemplateAction, onToggleArchived, onDeleteChecklist, tasks }) {
+// ── Import / export / comparaison de checklists (format texte simple) ──
+const normTitle = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
+const LEADING_EMOJI_RE = /^(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*)\s*/u;
+
+function parseChecklistText(raw, fallbackName) {
+  const lines = String(raw || "").replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const out = { name: "", emoji: "📋", rubriques: [] };
+  if (!lines.length) return out;
+  const sep = (l) => (l.includes(";") ? ";" : l.includes("\t") ? "\t" : null);
+  const csvMode = lines.every((l) => sep(l));
+  const rubOf = (label) => {
+    let r = out.rubriques.find((x) => normTitle(x.label) === normTitle(label));
+    if (!r) { r = { label, items: [] }; out.rubriques.push(r); }
+    return r;
+  };
+  const cleanItem = (l) => {
+    let done = false;
+    let t = l.replace(/^(?:[-*•–]\s*)?\[( |x|X)\]\s*/, (m, c) => { done = c.toLowerCase() === "x"; return ""; });
+    t = t.replace(/^[-*•–]\s+/, "").trim();
+    return { title: t, done };
+  };
+  if (csvMode) {
+    out.name = fallbackName || "Liste importée";
+    lines.forEach((l, i) => {
+      const parts = l.split(sep(l)).map((p) => p.trim().replace(/^"|"$/g, ""));
+      if (i === 0 && /^(rubrique|cat)/i.test(parts[0])) return;
+      const [rub, title] = parts.length >= 2 ? [parts[0] || "Général", parts[1]] : ["Général", parts[0]];
+      if (title) rubOf(rub).items.push({ title, done: false });
+    });
+    return out;
+  }
+  let start = 0;
+  const first = lines[0];
+  if (!/^(#|[-*•–]\s|\[[ xX]\])/.test(first)) {
+    out.name = first;
+    const m = first.match(LEADING_EMOJI_RE);
+    if (m) { out.emoji = m[1]; out.name = first.slice(m[0].length).trim() || first; }
+    start = 1;
+  } else {
+    out.name = fallbackName || "Liste importée";
+  }
+  let current = "Général";
+  lines.slice(start).forEach((l) => {
+    if (l.startsWith("#")) { current = l.replace(/^#+\s*/, "").trim() || "Général"; rubOf(current); return; }
+    const { title, done } = cleanItem(l);
+    if (title) rubOf(current).items.push({ title, done });
+  });
+  out.rubriques = out.rubriques.filter((r) => r.items.length > 0 || out.rubriques.length === 1);
+  return out;
+}
+
+function checklistToText(c) {
+  const rubs = c.rubriques || [];
+  const lines = [`${c.emoji || "📋"} ${c.name}`];
+  rubs.forEach((r) => {
+    const its = (c.items || []).filter((it) => it.rubriqueId === r.id && !it.cancelled);
+    if (!its.length) return;
+    lines.push("", `# ${r.label}`);
+    its.forEach((it) => {
+      const done = it.nature === "tache" ? it.status === "fait" : it.status === "ok";
+      lines.push(`${done ? "[x]" : "[ ]"} ${it.title}`);
+    });
+  });
+  return lines.join("\n");
+}
+
+function ChecklistImportModal({ onClose, onImport }) {
+  const [text, setText] = useState("");
+  const [name, setName] = useState("");
+  const parsed = useMemo(() => parseChecklistText(text, name), [text, name]);
+  const count = parsed.rubriques.reduce((n, r) => n + r.items.length, 0);
+  const onFile = (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const base = f.name.replace(/\.[^.]+$/, "");
+    const rd = new FileReader();
+    rd.onload = () => { setName(base); setText(String(rd.result || "")); };
+    rd.readAsText(f);
+    e.target.value = "";
+  };
+  return (
+    <Modal onClose={onClose}>
+      <div className="space-y-3">
+        <h3 className="text-sm font-semibold" style={{ color: C.textDim }}>📥 Importer une checklist</h3>
+        <p className="text-[11px]" style={{ color: C.textGhost }}>
+          1re ligne = nom · <b>#</b> Rubrique · puis un élément par ligne (<b>[x]</b> = déjà coché).
+        </p>
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={9} placeholder={"🧳 Ma valise\n# Vêtements\n[ ] Pull\n[ ] Chaussettes\n# Hygiène\n[ ] Brosse à dents"}
+          className="w-full px-3 py-2.5 rounded-xl text-sm outline-none" style={{ background: C.bg, color: C.text, border: `1px solid ${C.borderStrong}` }} />
+        <label className="block w-full text-center text-xs font-semibold py-2 rounded-lg cursor-pointer" style={{ background: C.surfaceRaised, color: C.textDim, border: `1px solid ${C.border}` }}>
+          📄 Choisir un fichier (.txt, .csv)
+          <input type="file" accept=".txt,.csv,.tsv,text/plain,text/csv" onChange={onFile} className="hidden" />
+        </label>
+        {count > 0 && (
+          <div className="text-xs rounded-lg px-3 py-2" style={{ background: C.surfaceRaised, color: C.textDim }}>
+            {parsed.emoji} <b style={{ color: C.text }}>{parsed.name}</b> · {parsed.rubriques.length} rubrique{parsed.rubriques.length > 1 ? "s" : ""} · {count} élément{count > 1 ? "s" : ""}
+          </div>
+        )}
+        <div className="flex gap-2">
+          <button onClick={onClose} className="flex-1 py-2.5 rounded-xl text-sm" style={{ border: `1px solid ${C.border}`, color: C.textDim }}>Annuler</button>
+          <button disabled={!count} onClick={() => { onImport(parsed); onClose(); }} className="flex-1 py-2.5 rounded-xl text-sm font-bold disabled:opacity-40" style={{ background: C.accent, color: C.bg }}>Importer</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function ChecklistExportModal({ checklist, onClose }) {
+  const text = useMemo(() => checklistToText(checklist), [checklist]);
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1800); }
+    catch (e) { const ta = document.getElementById("cl-export-ta"); if (ta) { ta.select(); document.execCommand && document.execCommand("copy"); setCopied(true); } }
+  };
+  const share = async () => { try { await navigator.share({ title: checklist.name, text }); } catch (e) {} };
+  return (
+    <Modal onClose={onClose}>
+      <div className="space-y-3">
+        <h3 className="text-sm font-semibold" style={{ color: C.textDim }}>📤 Exporter « {checklist.name} »</h3>
+        <textarea id="cl-export-ta" readOnly value={text} rows={10} className="w-full px-3 py-2.5 rounded-xl text-sm outline-none" style={{ background: C.bg, color: C.text, border: `1px solid ${C.borderStrong}` }} />
+        <div className="flex gap-2">
+          <button onClick={copy} className="flex-1 py-2.5 rounded-xl text-sm font-bold" style={{ background: C.accent, color: C.bg }}>{copied ? "✓ Copié" : "Copier"}</button>
+          {typeof navigator !== "undefined" && navigator.share && (
+            <button onClick={share} className="flex-1 py-2.5 rounded-xl text-sm font-bold" style={{ background: C.surfaceRaised, color: C.text, border: `1px solid ${C.borderStrong}` }}>Partager…</button>
+          )}
+        </div>
+        <button onClick={onClose} className="w-full py-2 rounded-xl text-sm" style={{ border: `1px solid ${C.border}`, color: C.textDim }}>Fermer</button>
+      </div>
+    </Modal>
+  );
+}
+
+function ChecklistCompareModal({ checklists, baseId, onClose, onAppend }) {
+  const base = checklists.find((c) => c.id === baseId);
+  const others = checklists.filter((c) => c.id !== baseId && !c.isTemplate);
+  const [otherId, setOtherId] = useState(others[0]?.id || null);
+  const other = checklists.find((c) => c.id === otherId);
+  const flat = (c) => (c ? c.items.filter((i) => !i.cancelled).map((i) => ({ title: i.title, key: normTitle(i.title), rub: (c.rubriques.find((r) => r.id === i.rubriqueId) || {}).label || "Général" })) : []);
+  const mine = flat(base), theirs = flat(other);
+  const mineKeys = new Set(mine.map((x) => x.key)), theirKeys = new Set(theirs.map((x) => x.key));
+  const common = mine.filter((x) => theirKeys.has(x.key));
+  const onlyMine = mine.filter((x) => !theirKeys.has(x.key));
+  const onlyTheirs = theirs.filter((x) => !mineKeys.has(x.key));
+  const Group = ({ title, color, items, action }) => (
+    <div>
+      <div className="text-xs font-bold mb-1.5" style={{ color }}>{title} ({items.length})</div>
+      {items.length === 0 ? <div className="text-[11px]" style={{ color: C.textGhost }}>—</div> : (
+        <div className="space-y-1">
+          {items.map((x, i) => (
+            <div key={i} className="flex items-center gap-2 text-sm px-2.5 py-1.5 rounded-lg" style={{ background: C.surfaceRaised, color: C.text }}>
+              <span className="flex-1 min-w-0">{x.title}</span>
+              {action && <button onClick={() => action(x)} className="shrink-0 text-[11px] font-bold px-2 py-0.5 rounded" style={{ background: C.accent + "22", color: C.accentLight }}>+ Ajouter</button>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+  return (
+    <Modal onClose={onClose}>
+      <div className="space-y-3">
+        <h3 className="text-sm font-semibold" style={{ color: C.textDim }}>⚖️ Comparer « {base?.name} »</h3>
+        {others.length === 0 ? (
+          <p className="text-sm py-3" style={{ color: C.textDim }}>Il faut une 2e checklist. Importe celle de Magali (bouton « Importer »), puis reviens ici.</p>
+        ) : (
+          <>
+            <select value={otherId || ""} onChange={(e) => setOtherId(e.target.value)} className="w-full px-3 py-2.5 rounded-xl text-sm outline-none" style={{ background: C.bg, color: C.text, border: `1px solid ${C.borderStrong}` }}>
+              {others.map((c) => <option key={c.id} value={c.id}>{c.emoji} {c.name}</option>)}
+            </select>
+            <div className="space-y-4 max-h-[50vh] overflow-y-auto pr-1">
+              <Group title="✅ En commun" color="#22C55E" items={common} />
+              <Group title="🙋 Seulement chez moi" color={C.accentLight} items={onlyMine} />
+              <Group title={`💜 Seulement dans « ${other?.name || ""} »`} color="#F59E0B" items={onlyTheirs} action={(x) => onAppend(baseId, [{ rubLabel: x.rub, title: x.title }])} />
+            </div>
+            {onlyTheirs.length > 0 && (
+              <button onClick={() => onAppend(baseId, onlyTheirs.map((x) => ({ rubLabel: x.rub, title: x.title })))} className="w-full py-2.5 rounded-xl text-sm font-bold" style={{ background: C.accent, color: C.bg }}>
+                Tout ajouter à « {base?.name} »
+              </button>
+            )}
+          </>
+        )}
+        <button onClick={onClose} className="w-full py-2 rounded-xl text-sm" style={{ border: `1px solid ${C.border}`, color: C.textDim }}>Fermer</button>
+      </div>
+    </Modal>
+  );
+}
+
+function ChecklistsView({ checklists, onOpen, onAddChecklist, onRenameChecklist, onTemplateAction, onToggleArchived, onDeleteChecklist, tasks, onImportChecklist, onAppendItems }) {
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportId, setExportId] = useState(null);
+  const [compareId, setCompareId] = useState(null);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [newEmoji, setNewEmoji] = useState("📋");
@@ -8279,6 +8644,14 @@ function ChecklistsView({ checklists, onOpen, onAddChecklist, onRenameChecklist,
         </div>
         {!isTpl && menuFor === c.id && (
           <div className="px-3 pb-3 pt-1 space-y-1.5" style={{ borderTop: `1px solid ${C.border}` }}>
+            <button onClick={() => { setMenuFor(null); setExportId(c.id); }}
+              className="w-full text-left text-sm px-3 py-2 rounded-lg" style={{ background: C.surfaceRaised, color: C.textDim, border: `1px solid ${C.border}` }}>
+              📤 Exporter
+            </button>
+            <button onClick={() => { setMenuFor(null); setCompareId(c.id); }}
+              className="w-full text-left text-sm px-3 py-2 rounded-lg" style={{ background: C.surfaceRaised, color: C.textDim, border: `1px solid ${C.border}` }}>
+              ⚖️ Comparer avec une autre
+            </button>
             <button onClick={() => { setMenuFor(null); onToggleArchived(c.id); }}
               className="w-full text-left text-sm px-3 py-2 rounded-lg" style={{ background: C.surfaceRaised, color: C.textDim, border: `1px solid ${C.border}` }}>
               📦 Archiver
@@ -8317,11 +8690,20 @@ function ChecklistsView({ checklists, onOpen, onAddChecklist, onRenameChecklist,
     <div className="px-5 pt-5 pb-6 space-y-5">
       <div className="flex items-center justify-between">
         <h2 className="font-display text-xl font-bold italic" style={{ color: C.text }}>Mes checklists</h2>
-        <button onClick={() => setCreating((v) => !v)} className="text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1"
-          style={{ background: C.accent, color: C.bg }}>
-          <Plus size={14} /> Nouvelle
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setImportOpen(true)} className="text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1"
+            style={{ background: C.surfaceRaised, color: C.text, border: `1px solid ${C.borderStrong}` }}>
+            📥 Importer
+          </button>
+          <button onClick={() => setCreating((v) => !v)} className="text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1"
+            style={{ background: C.accent, color: C.bg }}>
+            <Plus size={14} /> Nouvelle
+          </button>
+        </div>
       </div>
+      {importOpen && <ChecklistImportModal onClose={() => setImportOpen(false)} onImport={onImportChecklist} />}
+      {exportId && (checklists || []).find((c) => c.id === exportId) && <ChecklistExportModal checklist={(checklists || []).find((c) => c.id === exportId)} onClose={() => setExportId(null)} />}
+      {compareId && <ChecklistCompareModal checklists={checklists || []} baseId={compareId} onClose={() => setCompareId(null)} onAppend={onAppendItems} />}
 
       {creating && (
         <div className="rounded-2xl p-4 space-y-3" style={{ background: C.surface, border: `1px dashed ${C.accent}66` }}>
@@ -8409,7 +8791,9 @@ function NewRubriqueInline({ onAdd }) {
   );
 }
 
-function ChecklistDetailView({ checklist, onBack, onCycleStatus, onAddItem, onEditItem, onDeleteItem, onToggleCancelled, onAddRubrique, onRenameRubrique, onDeleteRubrique, onRename, onDeleteChecklist, onChangeEmoji, linkedTasks, themes, onCreateLinkedTask, onEditLinkedTask, onToggleLinkedTaskDone }) {
+function ChecklistDetailView({ checklist, onBack, onCycleStatus, onAddItem, onEditItem, onDeleteItem, onToggleCancelled, onAddRubrique, onRenameRubrique, onDeleteRubrique, onRename, onDeleteChecklist, onChangeEmoji, linkedTasks, themes, onCreateLinkedTask, onEditLinkedTask, onToggleLinkedTaskDone, allChecklists, onCopyItem }) {
+  const [copyItemId, setCopyItemId] = useState(null);
+  const [copiedMsg, setCopiedMsg] = useState("");
   const [newLinkedTitle, setNewLinkedTitle] = useState("");
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -8460,8 +8844,38 @@ function ChecklistDetailView({ checklist, onBack, onCycleStatus, onAddItem, onEd
     setEditingItemId(null);
   };
 
+  const copyItem = (checklist.items || []).find((x) => x.id === copyItemId);
+  const copyTargets = (allChecklists || []).filter((c) => c.id !== checklist.id && !c.archived);
+
   return (
     <div className="px-5 pt-5 pb-6">
+      {copyItem && (
+        <Modal onClose={() => setCopyItemId(null)}>
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold" style={{ color: C.textDim }}>📋 Copier « {copyItem.title} » vers…</h3>
+            {copyTargets.length === 0 ? (
+              <p className="text-sm py-3" style={{ color: C.textDim }}>Il n'y a pas d'autre checklist.</p>
+            ) : (
+              <div className="space-y-2 max-h-[50vh] overflow-y-auto">
+                {copyTargets.map((c) => (
+                  <button key={c.id} type="button"
+                    onClick={() => { onCopyItem(copyItem.id, c.id); setCopiedMsg(`Copié dans « ${c.name} » ✓`); setCopyItemId(null); setTimeout(() => setCopiedMsg(""), 2200); }}
+                    className="w-full flex items-center gap-3 rounded-xl px-3 py-3 text-left"
+                    style={{ background: C.surfaceRaised, border: `1px solid ${C.border}`, color: C.text }}>
+                    <span style={{ fontSize: 20 }}>{c.emoji}</span>
+                    <span className="flex-1 text-sm font-medium">{c.name}{c.isTemplate ? " (modèle)" : ""}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="text-[11px]" style={{ color: C.textGhost }}>L'élément arrive dans la rubrique du même nom (créée si besoin), non coché.</p>
+            <button type="button" onClick={() => setCopyItemId(null)} className="w-full py-2.5 rounded-md text-sm" style={{ border: `1px solid ${C.borderStrong}`, color: C.textDim }}>Annuler</button>
+          </div>
+        </Modal>
+      )}
+      {copiedMsg && (
+        <div className="fixed left-1/2 -translate-x-1/2 bottom-24 z-50 px-4 py-2 rounded-full text-sm font-semibold shadow-lg" style={{ background: C.accent, color: C.bg }}>{copiedMsg}</div>
+      )}
       <button onClick={onBack} className="text-sm mb-3 flex items-center gap-1" style={{ color: C.textDim }}>
         <ChevronLeft size={16} /> Mes checklists
       </button>
@@ -8648,6 +9062,7 @@ function ChecklistDetailView({ checklist, onBack, onCycleStatus, onAddItem, onEd
               <button onClick={() => onToggleCancelled(it.id)} className="shrink-0 p-1" style={{ color: it.cancelled ? C.accentLight : C.textGhost }} title={it.cancelled ? "Réactiver" : "Marquer non nécessaire"}>
                 <Ban size={13} />
               </button>
+              <button onClick={() => setCopyItemId(it.id)} className="shrink-0 p-1" style={{ color: C.textGhost }} title="Copier vers une autre checklist"><Copy size={13} /></button>
               <button onClick={() => startEditItem(it)} className="shrink-0 p-1" style={{ color: C.textGhost }}><Pencil size={13} /></button>
               <button onClick={() => { if (confirm(`Supprimer "${it.title}" ?`)) onDeleteItem(it.id); }} className="shrink-0 p-1" style={{ color: C.textGhost }}><Trash2 size={14} /></button>
             </div>
@@ -10492,7 +10907,6 @@ function TaskActionsMenu({ task, onToggleDone, onFollowUp, onPostpone, onEdit, o
           <Copy size={17} style={{ color: C.textDim }} />
           Dupliquer
         </button>
-        {task.kind !== "task" && (
           <button
             onClick={onToggleCancel}
             className="w-full flex items-center gap-3 px-3 py-3 rounded-md text-sm font-medium text-left"
@@ -10501,7 +10915,6 @@ function TaskActionsMenu({ task, onToggleDone, onFollowUp, onPostpone, onEdit, o
             <Ban size={17} style={{ color: C.danger }} />
             {task.cancelled ? "Réactiver" : "Annuler"}
           </button>
-        )}
         <button
           onClick={onDelete}
           className="w-full flex items-center gap-3 px-3 py-3 rounded-md text-sm font-medium text-left"
@@ -10514,6 +10927,29 @@ function TaskActionsMenu({ task, onToggleDone, onFollowUp, onPostpone, onEdit, o
       <button onClick={onClose} className="w-full py-2 rounded-md text-sm" style={{ border: `1px solid ${C.borderStrong}`, color: C.textDim }}>
         Fermer
       </button>
+    </div>
+  );
+}
+
+function DuplicateForm({ task, onCancel, onSave }) {
+  const [date, setDate] = useState(addDaysISO(1));
+  return (
+    <div className="space-y-4">
+      <h3 className="text-sm font-semibold" style={{ color: C.textDim }}>Dupliquer « {task.title} »</h3>
+      <div>
+        <div className="text-xs mb-2" style={{ color: C.textDim }}>Pour le…</div>
+        <input
+          type="date"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+          className="w-full rounded-md px-3 py-2.5 text-sm outline-none"
+          style={{ background: C.bg, border: `1px solid ${C.borderStrong}`, color: C.text }}
+        />
+      </div>
+      <div className="flex gap-2">
+        <button onClick={onCancel} className="flex-1 py-2.5 rounded-md text-sm" style={{ border: `1px solid ${C.borderStrong}`, color: C.textDim }}>Annuler</button>
+        <button disabled={!date} onClick={() => onSave(date)} className="flex-1 py-2.5 rounded-md text-sm font-semibold disabled:opacity-40" style={{ background: C.accent, color: C.bg }}>Dupliquer</button>
+      </div>
     </div>
   );
 }

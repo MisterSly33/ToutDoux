@@ -1,4 +1,4 @@
-const CACHE_NAME = "toutdoux-cache-2026-10-19-v51-checklists-import";
+const CACHE_NAME = "toutdoux-cache-2026-12-07-v53-anti-ecran-blanc";
 const ASSETS = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png", "./apple-touch-icon-180.png", "./favicon-64.png"];
 
 self.addEventListener("install", (event) => {
@@ -15,12 +15,19 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// Réseau d'abord, mais si le réseau met plus de 2,5 s à répondre on sert la copie en cache
+// (évite la page blanche quand le téléphone est mal connecté au réveil de l'appli).
 self.addEventListener("fetch", (event) => {
-  event.respondWith(
-    fetch(event.request).then((res) => {
-      const copy = res.clone();
-      caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+  const req = event.request;
+  if (req.method !== "GET" || !req.url.startsWith("http")) return;
+  event.respondWith((async () => {
+    const cached = await caches.match(req);
+    const net = fetch(req).then((res) => {
+      if (res && res.ok) { const copy = res.clone(); caches.open(CACHE_NAME).then((c) => c.put(req, copy)); }
       return res;
-    }).catch(() => caches.match(event.request))
-  );
+    }).catch(() => null);
+    if (!cached) return (await net) || Response.error();
+    const first = await Promise.race([net, new Promise((r) => setTimeout(() => r(null), 2500))]);
+    return first || cached;
+  })());
 });
