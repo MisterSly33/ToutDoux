@@ -5,7 +5,7 @@ import {
   CalendarClock, Repeat, Flag, CalendarDays, Leaf, CloudOff, StickyNote,
   ChevronLeft, ChevronRight, CalendarRange, Heart, Ban, Bell, BellOff, Search,
   Download, Upload, Home, MoreHorizontal, Target, Zap, ListChecks,
-  BarChart2, Settings2, BookOpen, Settings, Flame, Eye, EyeOff, Timer, MoreVertical, Info, Copy, ChevronsRight, CheckCheck, Power
+  BarChart2, Settings2, BookOpen, Settings, Flame, Eye, EyeOff, Timer, MoreVertical, Info, Copy, ChevronsRight, CheckCheck
 } from "lucide-react";
 
 if (typeof window !== "undefined") {
@@ -15,7 +15,7 @@ if (typeof window !== "undefined") {
 }
 
 const STORAGE_KEY = "sly-todo-data";
-const APP_VERSION = "2026.08.28-54";
+const APP_VERSION = "2026.08.28-55";
 // Plafond de points dépensables (totalPoints − coffreSpent) : au-delà, les points ne s'accumulent plus.
 const POINTS_CAP = 10000;
 // Icône des prestations : la route (point commun à tous les métiers)
@@ -1480,29 +1480,10 @@ function useRememberBg() {
 
 function BottomNav({ tab, onTabChange, onFAB }) {
   const isHome = HOME_TABS.includes(tab);
-  const [hint, setHint] = useState("");
-  const pressTimer = useRef(null);
-  const longFired = useRef(false);
-  // Une page web ne peut pas se réduire elle-même ; on tente de fermer la fenêtre
-  // (possible pour certaines applis installées) et, sinon, on l'explique.
-  const tryClose = (long) => {
-    try { if (navigator.vibrate) navigator.vibrate(long ? 60 : 20); } catch (e) {}
-    try { window.close(); } catch (e) {}
-    setTimeout(() => {
-      if (document.visibilityState === "visible") {
-        setHint(long ? "Fermeture impossible depuis l'appli : balaye-la depuis la liste des applis récentes." : "Réduction impossible depuis l'appli : utilise le bouton Accueil du téléphone.");
-        setTimeout(() => setHint(""), 4000);
-      }
-    }, 500);
-  };
-  const pressStart = () => { longFired.current = false; clearTimeout(pressTimer.current); pressTimer.current = setTimeout(() => { longFired.current = true; tryClose(true); }, 650); };
-  const pressEnd = () => { clearTimeout(pressTimer.current); };
   return (
     <div className="fixed bottom-0 left-0 right-0 z-40"
       style={{ background: C.surface, borderTop: `1px solid ${C.border}` }}>
-      {hint && (
-        <div className="absolute left-3 right-3 -top-14 text-xs font-medium text-center px-3 py-2 rounded-xl shadow-lg" style={{ background: C.surfaceRaised, color: C.text, border: `1px solid ${C.borderStrong}` }}>{hint}</div>
-      )}
+
       <div className="max-w-md mx-auto flex items-center px-2">
         {[
           { id: "today",    label: "Accueil",      Icon: Home },
@@ -1534,15 +1515,6 @@ function BottomNav({ tab, onTabChange, onFAB }) {
             <span className="text-[10px] font-semibold">{label}</span>
           </button>
         ))}
-        <button
-          onClick={() => { if (!longFired.current) tryClose(false); }}
-          onPointerDown={pressStart} onPointerUp={pressEnd} onPointerLeave={pressEnd} onPointerCancel={pressEnd}
-          onContextMenu={(e) => e.preventDefault()}
-          className="shrink-0 w-11 flex flex-col items-center py-2.5 gap-0.5 select-none"
-          style={{ color: C.textGhost, touchAction: "manipulation" }} aria-label="Réduire l'appli (appui long : fermer)">
-          <Power size={20} strokeWidth={1.8} />
-          <span className="text-[10px] font-semibold">Quitter</span>
-        </button>
       </div>
       <div style={{ height: "env(safe-area-inset-bottom, 0px)" }} />
     </div>
@@ -1769,6 +1741,30 @@ function bumpRattrapage(r, today) {
   const yesterday = isoShift(today, -1);
   return { streak: r && r.lastDate === yesterday ? (r.streak || 0) + 1 : 1, lastDate: today };
 }
+// Confirmation dans l'appli (le confirm() natif est bloqué ou invisible dans certaines applis installées).
+let confirmHandler = null;
+function askConfirm(message, onYes) {
+  if (confirmHandler) confirmHandler(message, onYes);
+  else { try { if (window.confirm(message)) onYes(); } catch (e) { onYes(); } }
+}
+function ConfirmHost() {
+  const [req, setReq] = useState(null);
+  useEffect(() => { confirmHandler = (message, onYes) => setReq({ message, onYes }); return () => { confirmHandler = null; }; }, []);
+  if (!req) return null;
+  const close = () => setReq(null);
+  return (
+    <div className="fixed inset-0 flex items-center justify-center p-6" style={{ background: "rgba(0,0,0,0.6)", zIndex: 1000 }} onClick={close}>
+      <div className="w-full max-w-sm rounded-2xl p-5 space-y-4" style={{ background: C.surface, border: `1px solid ${C.borderStrong}` }} onClick={(e) => e.stopPropagation()}>
+        <p className="text-sm font-semibold leading-snug" style={{ color: C.text, whiteSpace: "pre-line" }}>{req.message}</p>
+        <div className="flex gap-2">
+          <button onClick={close} className="flex-1 py-2.5 rounded-xl text-sm" style={{ border: `1px solid ${C.borderStrong}`, color: C.textDim }}>Annuler</button>
+          <button onClick={() => { const f = req.onYes; close(); f(); }} className="flex-1 py-2.5 rounded-xl text-sm font-bold" style={{ background: C.danger, color: "#fff" }}>Confirmer</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function OverdueTriage({ tasks, today, onResolve, onAllTomorrow, max = 5 }) {
   const shown = tasks.slice(0, max);
   const btn = "text-[11px] font-bold px-2 py-1 rounded-lg active:scale-95 transition-transform";
@@ -4002,6 +3998,7 @@ function SlyTodo() {
         />
       )}
 
+      <ConfirmHost />
       {showOverdueReview && (
         <Modal onClose={closeOverdueReview}>
           <div className="space-y-3">
@@ -4469,7 +4466,7 @@ function SlyTodo() {
                     onDeleteRubrique={(rubId) => deleteChecklistRubrique(openCl.id, rubId)}
                     onRename={(name) => renameChecklist(openCl.id, name)}
                     onChangeEmoji={(emoji) => renameChecklist(openCl.id, null, emoji)}
-                    onDeleteChecklist={() => { if (confirm("Supprimer cette checklist ?")) { deleteChecklist(openCl.id); setOpenChecklistId(null); } }}
+                    onDeleteChecklist={() => { askConfirm("Supprimer cette checklist ?", () => { deleteChecklist(openCl.id); setOpenChecklistId(null); }) }}
                     linkedTasks={tasks.filter((t) => t.checklistId === openCl.id && !t.cancelled)}
                     themes={themes}
                     onCreateLinkedTask={(titleText) => addTask({ title: titleText, themeId: themes[0]?.id, kind: "task", duration: "indeterminee", checklistId: openCl.id })}
@@ -4485,7 +4482,7 @@ function SlyTodo() {
                   onAddChecklist={(name, emoji, isTpl) => addChecklist(name, emoji, isTpl)}
                   onRenameChecklist={(id, name) => renameChecklist(id, name)}
                   onTemplateAction={(action, id) => {
-                    if (action === "delete") { if (confirm("Supprimer ce modèle ?")) deleteChecklist(id); }
+                    if (action === "delete") { askConfirm("Supprimer ce modèle ?", () => { deleteChecklist(id); }) }
                     else if (action === "toChecklist") { duplicateChecklist(id, false); }
                     else if (action === "duplicateTpl") { duplicateChecklist(id, true); }
                     else if (action === "mergeInto") { setModal({ type: "mergeChecklist", payload: id }); }
@@ -4685,10 +4682,8 @@ function SlyTodo() {
               onToggleCancel={() => { toggleCancelled(modal.payload.id); setModal(null); }}
               onDelete={() => {
                 const t = tasks.find((x) => x.id === modal.payload.id) || modal.payload;
-                if (window.confirm(`Supprimer définitivement "${t.title}" ?\n\nCette action est irréversible.`)) {
-                  deleteTask(modal.payload.id);
-                  setModal(null);
-                }
+                askConfirm(`Supprimer définitivement "${t.title}" ?\n\nCette action est irréversible.`, () => { deleteTask(modal.payload.id);
+                  setModal(null); })
               }}
               onToggleToday={() => { toggleToday(modal.payload.id); setModal(null); }}
               onClose={() => setModal(null)}
@@ -6540,7 +6535,7 @@ function CarnetsView({ notebooks, onAddNotebook, onRenameNotebook, onDeleteNoteb
             <button onClick={saveNote} className="text-xs font-bold px-3 py-1.5 rounded-lg" style={{ background: C.accent, color: C.bg }}>Enregistrer</button>
           </div>
         )}
-        <button onClick={() => { if (dirty && !confirm("Cette note n'est pas enregistrée. Quitter sans enregistrer ?")) return; setOpenNoteId(null); }} className="flex items-center gap-1.5 text-sm mb-4" style={{ color: C.accentLight }}>
+        <button onClick={() => { if (dirty) { askConfirm("Cette note n'est pas enregistrée. Quitter sans enregistrer ?", () => setOpenNoteId(null)); return; } setOpenNoteId(null); }} className="flex items-center gap-1.5 text-sm mb-4" style={{ color: C.accentLight }}>
           <ChevronLeft size={16} /> {current.name}
         </button>
         <input
@@ -6571,7 +6566,7 @@ function CarnetsView({ notebooks, onAddNotebook, onRenameNotebook, onDeleteNoteb
           </button>
         </div>
 
-        <button onClick={() => { if (confirm("Supprimer cette note ?")) { onDeleteNote(current.id, currentNote.id); setOpenNoteId(null); } }}
+        <button onClick={() => { askConfirm("Supprimer cette note ?", () => { onDeleteNote(current.id, currentNote.id); setOpenNoteId(null); }) }}
           className="mt-4 text-xs flex items-center gap-1.5" style={{ color: C.danger }}>
           <Trash2 size={13} /> Supprimer cette note
         </button>
@@ -6672,7 +6667,7 @@ function CarnetsView({ notebooks, onAddNotebook, onRenameNotebook, onDeleteNoteb
           </div>
         )}
 
-        <button onClick={() => { if (confirm(`Supprimer le carnet « ${current.name} » et toutes ses notes ?`)) { onDeleteNotebook(current.id); setOpenId(null); } }}
+        <button onClick={() => { askConfirm(`Supprimer le carnet « ${current.name} » et toutes ses notes ?`, () => { onDeleteNotebook(current.id); setOpenId(null); }) }}
           className="mt-6 text-xs flex items-center gap-1.5" style={{ color: C.danger }}>
           <Trash2 size={13} /> Supprimer ce carnet
         </button>
@@ -7129,7 +7124,7 @@ function SettingsView({ settings, data, persist, themes, openTheme, setOpenTheme
             <div className="px-4 py-3 rounded-xl text-sm flex items-center gap-2" style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.textDim }}>
               <Check size={15} style={{ color: "#22C55E" }} /> Schéma à points activé
             </div>
-            <button onClick={() => { if (confirm("Retirer le verrouillage ?")) persist({ ...data, settings: { ...settings, lockPattern: null } }); }}
+            <button onClick={() => { askConfirm("Retirer le verrouillage ?", () => { persist({ ...data, settings: { ...settings, lockPattern: null } }); }) }}
               className="w-full py-2.5 rounded-xl text-sm font-semibold" style={{ border: `1px solid ${C.border}`, color: C.danger }}>
               Retirer le verrouillage
             </button>
@@ -7694,7 +7689,7 @@ function TodayView({ tasks, themes, pulseId, onToggleDone, onRemove, onMove, onE
               className="flex-1 flex flex-col items-center gap-0.5 py-2 rounded-lg" style={{ color: C.accentLight }}>
               <CalendarClock size={18} /><span className="text-[10px] font-semibold">Reporter</span>
             </button>
-            <button onClick={() => { if (confirm(`Supprimer ${selectedIds.size} tâche(s) ?`)) { onBulkDelete([...selectedIds]); exitSelectMode(); } }}
+            <button onClick={() => { askConfirm(`Supprimer ${selectedIds.size} tâche(s) ?`, () => { onBulkDelete([...selectedIds]); exitSelectMode(); }) }}
               className="flex-1 flex flex-col items-center gap-0.5 py-2 rounded-lg" style={{ color: C.danger }}>
               <Trash2 size={18} /><span className="text-[10px] font-semibold">Suppr.</span>
             </button>
@@ -7724,7 +7719,7 @@ function TodayView({ tasks, themes, pulseId, onToggleDone, onRemove, onMove, onE
                 style={{ background: C.bg, border: `1px solid ${C.borderStrong}`, color: C.text }}>
                 <Ban size={17} style={{ color: C.textDim }} /> Annuler
               </button>
-              <button onClick={() => { if (window.confirm(`Supprimer ${selectedIds.size} tâche(s) ?`)) { onBulkDelete([...selectedIds]); exitSelectMode(); } }}
+              <button onClick={() => { askConfirm(`Supprimer ${selectedIds.size} tâche(s) ?`, () => { onBulkDelete([...selectedIds]); exitSelectMode(); }) }}
                 className="w-full flex items-center gap-3 px-3 py-3 rounded-md text-sm font-medium text-left"
                 style={{ background: C.bg, border: `1px solid ${C.borderStrong}`, color: C.text }}>
                 <Trash2 size={17} style={{ color: C.danger }} /> Supprimer
@@ -8230,7 +8225,7 @@ function PrioritiesView({ tasks, themes, onToggleToday, onEdit, onBulkMarkDone, 
               className="flex-1 flex flex-col items-center gap-0.5 py-2 rounded-lg" style={{ color: C.accentLight }}>
               <CalendarClock size={18} /><span className="text-[10px] font-semibold">Reporter</span>
             </button>
-            <button onClick={() => { if (confirm(`Supprimer ${selectedIds.size} tâche(s) ?`)) { onBulkDelete([...selectedIds]); exitSelectMode(); } }}
+            <button onClick={() => { askConfirm(`Supprimer ${selectedIds.size} tâche(s) ?`, () => { onBulkDelete([...selectedIds]); exitSelectMode(); }) }}
               className="flex-1 flex flex-col items-center gap-0.5 py-2 rounded-lg" style={{ color: C.danger }}>
               <Trash2 size={18} /><span className="text-[10px] font-semibold">Suppr.</span>
             </button>
@@ -8839,7 +8834,7 @@ function ChecklistsView({ checklists, onOpen, onAddChecklist, onRenameChecklist,
               className="w-full text-left text-sm px-3 py-2 rounded-lg" style={{ background: C.surfaceRaised, color: C.textDim, border: `1px solid ${C.border}` }}>
               📦 Archiver
             </button>
-            <button onClick={() => { if (confirm(`Supprimer "${c.name}" définitivement ?`)) { setMenuFor(null); onDeleteChecklist(c.id); } }}
+            <button onClick={() => { askConfirm(`Supprimer "${c.name}" définitivement ?`, () => { setMenuFor(null); onDeleteChecklist(c.id); }) }}
               className="w-full text-left text-sm px-3 py-2 rounded-lg" style={{ background: C.surfaceRaised, color: C.danger, border: `1px solid ${C.border}` }}>
               Supprimer
             </button>
@@ -9127,7 +9122,7 @@ function ChecklistDetailView({ checklist, onBack, onCycleStatus, onAddItem, onEd
             <div key={r.id} className="flex items-center gap-2">
               <input defaultValue={r.label} onBlur={(e) => { if (e.target.value.trim() && e.target.value !== r.label) onRenameRubrique(r.id, e.target.value.trim()); }}
                 className="flex-1 px-3 py-2 rounded-lg text-sm outline-none" style={{ background: C.bg, color: C.text, border: `1px solid ${C.border}` }} />
-              <button onClick={() => { if (confirm(`Supprimer la rubrique "${r.label}" et ses objets ?`)) onDeleteRubrique(r.id); }}
+              <button onClick={() => { askConfirm(`Supprimer la rubrique "${r.label}" et ses objets ?`, () => { onDeleteRubrique(r.id); }) }}
                 className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style={{ color: C.danger, border: `1px solid ${C.border}` }}>
                 <Trash2 size={13} />
               </button>
@@ -9247,7 +9242,7 @@ function ChecklistDetailView({ checklist, onBack, onCycleStatus, onAddItem, onEd
               </button>
               <button onClick={() => setCopyItemId(it.id)} className="shrink-0 p-1" style={{ color: C.textGhost }} title="Copier vers une autre checklist"><Copy size={13} /></button>
               <button onClick={() => startEditItem(it)} className="shrink-0 p-1" style={{ color: C.textGhost }}><Pencil size={13} /></button>
-              <button onClick={() => { if (confirm(`Supprimer "${it.title}" ?`)) onDeleteItem(it.id); }} className="shrink-0 p-1" style={{ color: C.textGhost }}><Trash2 size={14} /></button>
+              <button onClick={() => { askConfirm(`Supprimer "${it.title}" ?`, () => { onDeleteItem(it.id); }) }} className="shrink-0 p-1" style={{ color: C.textGhost }}><Trash2 size={14} /></button>
             </div>
           )
         );
@@ -10000,7 +9995,7 @@ function QuizPlayer({ theme, onClose, onFinish, sound, quizSeenLog }) {
         .quiz-emoji-pop { animation: quizEmojiPop 0.4s cubic-bezier(0.22,1,0.36,1) forwards; display: inline-block; }
       `}</style>
       <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: `1px solid ${C.border}` }}>
-        <button onClick={() => { if (confirm(`Quitter le quiz ? Tu gardes ${banked} points.`)) { onFinish(banked, correctIds); onClose(); } }} className="text-sm font-semibold px-2 py-1" style={{ color: C.textDim }}>
+        <button onClick={() => { askConfirm(`Quitter le quiz ? Tu gardes ${banked} points.`, () => { onFinish(banked, correctIds); onClose(); }) }} className="text-sm font-semibold px-2 py-1" style={{ color: C.textDim }}>
           Quitter
         </button>
         <span className="text-sm font-bold" style={{ color: C.text }}>{theme.emoji} {theme.name}</span>

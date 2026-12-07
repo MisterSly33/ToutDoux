@@ -1,4 +1,4 @@
-const CACHE_NAME = "toutdoux-cache-2026-12-07-v54-retards-priorite-energie";
+const CACHE_NAME = "toutdoux-cache-2026-12-07-v55-confirmation-interne";
 const ASSETS = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png", "./apple-touch-icon-180.png", "./favicon-64.png"];
 
 self.addEventListener("install", (event) => {
@@ -15,6 +15,8 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// Réseau d'abord, mais si le réseau met plus de 2,5 s à répondre on sert la copie en cache
+// (évite la page blanche quand le téléphone est mal connecté au réveil de l'appli).
 // Réseau d'abord, mais si le réseau met plus de 2,5 s à répondre on sert la copie en cache
 // (évite la page blanche quand le téléphone est mal connecté au réveil de l'appli).
 // Réseau d'abord, mais si le réseau met plus de 2,5 s à répondre on sert la copie en cache
